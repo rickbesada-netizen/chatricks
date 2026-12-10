@@ -29,6 +29,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [label, setLabel] = useState("");
 
   const [reply, setReply] = useState<Message | null>(null);
@@ -88,6 +89,9 @@ export default function Dashboard() {
         </h1>
         <button className="primary" style={{ width: "100%" }} onClick={() => setAddOpen(true)}>
           + Connect a client
+        </button>
+        <button style={{ width: "100%", marginTop: 8 }} onClick={() => setBulkOpen(true)}>
+          ⚡ Connect many clients
         </button>
         <div style={{ height: 16 }} />
         <div
@@ -212,6 +216,17 @@ export default function Dashboard() {
         </div>
       )}
 
+      {bulkOpen && (
+        <BulkConnectModal
+          clients={clients}
+          onRefresh={loadClients}
+          onClose={() => {
+            setBulkOpen(false);
+            loadMessages(selected);
+          }}
+        />
+      )}
+
       {reply && (
         <ReplyModal
           message={reply}
@@ -287,6 +302,210 @@ function ReplyModal({
           </button>
           <span className="spacer" />
           <button onClick={onClose}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bulk connect: paste your whole client list once, get a personal link for
+// each (pre-selecting their Google account), send them all in one go, and
+// watch them tick to "Connected" live as each client clicks Allow.
+// ---------------------------------------------------------------------------
+
+interface BulkRow {
+  name: string;
+  email: string;
+}
+
+const BULK_KEY = "chatricks_bulk_list";
+
+function parseList(text: string): BulkRow[] {
+  const rows: BulkRow[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const email = (line.match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/) || [""])[0];
+    let name = line
+      .replace(email, "")
+      .replace(/[<>]/g, "")
+      .replace(/^[\s,;\-–:]+|[\s,;\-–:]+$/g, "")
+      .trim();
+    if (!name && !email) continue;
+    rows.push({ name: name || email, email });
+  }
+  return rows;
+}
+
+function BulkConnectModal({
+  clients,
+  onRefresh,
+  onClose,
+}: {
+  clients: Client[];
+  onRefresh: () => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState(() => {
+    try {
+      return localStorage.getItem(BULK_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BULK_KEY, text);
+    } catch {}
+  }, [text]);
+
+  // Poll for newly-connected clients while this window is open.
+  useEffect(() => {
+    const t = setInterval(() => onRefresh(), 5000);
+    return () => clearInterval(t);
+  }, [onRefresh]);
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const rows = parseList(text);
+  const connected = new Set(clients.map((c) => c.email.toLowerCase()));
+  const isDone = (r: BulkRow) => !!r.email && connected.has(r.email.toLowerCase());
+  const doneCount = rows.filter(isDone).length;
+
+  const linkFor = (r: BulkRow) => {
+    const q = new URLSearchParams();
+    if (r.name) q.set("label", r.name);
+    if (r.email) q.set("hint", r.email);
+    return `${origin}/api/auth/connect?${q.toString()}`;
+  };
+
+  const universal = `${origin}/api/auth/connect`;
+
+  const messageFor = (r: BulkRow) =>
+    `Hi ${r.name.split(" ")[0]},\n\nSo I can manage your inbox for you, please click this link and press "Allow" on Google's screen (takes 20 seconds):\n\n${linkFor(
+      r
+    )}\n\nYou can remove access any time at myaccount.google.com/permissions.\n\nThanks!`;
+
+  const copy = (value: string, key: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopied(key);
+    setTimeout(() => setCopied(""), 1500);
+  };
+
+  const pending = rows.filter((r) => !isDone(r));
+
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div
+        className="modal stack"
+        style={{ maxWidth: 760, width: "95vw", maxHeight: "90vh", overflow: "auto" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 style={{ marginTop: 0 }}>⚡ Connect many clients</h2>
+
+        <div className="card" style={{ marginBottom: 0 }}>
+          <b>Fastest: one link for everyone.</b>
+          <div className="muted" style={{ fontSize: 13, margin: "4px 0 8px" }}>
+            Send this same link to all clients at once (group text, BCC email). Each
+            one shows up here under their Google name as soon as they click Allow.
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input readOnly value={universal} onFocus={(e) => e.target.select()} />
+            <button className="primary" onClick={() => copy(universal, "universal")}>
+              {copied === "universal" ? "Copied ✓" : "Copy"}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <b>Or paste your client list</b>{" "}
+          <span className="muted" style={{ fontSize: 13 }}>
+            — one per line, e.g. <code>Jane&apos;s Plumbing, jane@gmail.com</code>. Each
+            gets a personal link that pre-selects their account and labels them.
+          </span>
+        </div>
+        <textarea
+          rows={5}
+          placeholder={"Jane's Plumbing, jane@gmail.com\nBob Smith bob@outlook.com\nacme@gmail.com"}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+
+        {rows.length > 0 && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <b>
+                {doneCount} / {rows.length} connected
+              </b>
+              <span className="spacer" />
+              <button
+                onClick={() =>
+                  copy(pending.map((r) => `${r.name}: ${linkFor(r)}`).join("\n"), "all")
+                }
+                disabled={pending.length === 0}
+              >
+                {copied === "all" ? "Copied ✓" : `Copy all ${pending.length} links`}
+              </button>
+              <button onClick={() => onRefresh()}>Check now</button>
+            </div>
+
+            <div>
+              {rows.map((r, i) => {
+                const done = isDone(r);
+                const link = linkFor(r);
+                return (
+                  <div
+                    key={i}
+                    className="client-item"
+                    style={{ gap: 8, color: "var(--text)", borderBottom: "1px solid var(--border)", borderRadius: 0 }}
+                  >
+                    <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {done ? "✅" : "⏳"} <b>{r.name}</b>{" "}
+                      {r.email && r.email !== r.name && (
+                        <span className="muted" style={{ fontSize: 12 }}>{r.email}</span>
+                      )}
+                    </span>
+                    {done ? (
+                      <span className="badge">Connected</span>
+                    ) : (
+                      <span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        <button style={{ padding: "4px 8px", fontSize: 12 }} onClick={() => copy(link, `l${i}`)}>
+                          {copied === `l${i}` ? "Copied ✓" : "Copy link"}
+                        </button>
+                        <button style={{ padding: "4px 8px", fontSize: 12 }} onClick={() => copy(messageFor(r), `m${i}`)}>
+                          {copied === `m${i}` ? "Copied ✓" : "Copy message"}
+                        </button>
+                        {r.email && (
+                          <a
+                            href={`mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent(
+                              "Quick one: connect your inbox"
+                            )}&body=${encodeURIComponent(messageFor(r))}`}
+                          >
+                            <button style={{ padding: "4px 8px", fontSize: 12 }}>Email</button>
+                          </a>
+                        )}
+                        <a href={link} target="_blank" rel="noreferrer">
+                          <button style={{ padding: "4px 8px", fontSize: 12 }}>Open</button>
+                        </a>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              <b>Open</b> is for when the client is with you: they sign in on your screen
+              and click Allow. The Google screen always shows an account picker, so you can
+              go down the list one after another in the same browser.
+            </div>
+          </>
+        )}
+
+        <div style={{ display: "flex" }}>
+          <span className="spacer" />
+          <button onClick={onClose}>Done</button>
         </div>
       </div>
     </div>

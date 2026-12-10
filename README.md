@@ -99,6 +99,17 @@ The `clients` table is created automatically on first use — no manual SQL need
 4. They sign in to *their* Google account and click **Allow** once.
 5. Their inbox appears in your dashboard.
 
+### Connect lots of clients at once
+Click **⚡ Connect many clients**:
+- **One link for everyone** — copy it and send it to all clients in one group
+  text or BCC email. Each client appears under their Google name when they click Allow.
+- **Or paste your client list** (`Name, email` per line) — every client gets a
+  personal link that pre-selects their Google account and labels them. Use
+  **Copy all links**, **Copy message** (ready-written text), or **Email**, and
+  watch each row flip to ✅ Connected live.
+- Client sitting with you? Hit **Open** — Google always shows an account
+  picker, so you can run down the list in one browser.
+
 ### Daily use
 - **All inboxes** shows the newest mail across every client.
 - Click a client in the sidebar to focus just theirs.

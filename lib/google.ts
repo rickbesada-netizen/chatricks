@@ -42,10 +42,17 @@ export function makeOAuthClient(redirectUri?: string): OAuth2Client {
 
 // Build the Google consent URL the client clicks once.
 // access_type=offline + prompt=consent ensures we receive a refresh token.
-export function consentUrl(state: string, redirectUri: string): string {
+// loginHint pre-selects the client's Google account; "select_account" always
+// shows the account picker, so you can connect several accounts in one browser.
+export function consentUrl(
+  state: string,
+  redirectUri: string,
+  loginHint?: string
+): string {
   return makeOAuthClient(redirectUri).generateAuthUrl({
     access_type: "offline",
-    prompt: "consent",
+    prompt: "consent select_account",
+    ...(loginHint ? { login_hint: loginHint } : {}),
     scope: SCOPES,
     state,
     include_granted_scopes: true,

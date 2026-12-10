@@ -10,13 +10,14 @@ export const runtime = "nodejs";
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const label = url.searchParams.get("label") || "";
+  const hint = url.searchParams.get("hint") || undefined;
 
   const nonce = crypto.randomBytes(16).toString("hex");
   const state = Buffer.from(JSON.stringify({ nonce, label })).toString(
     "base64url"
   );
 
-  const res = NextResponse.redirect(consentUrl(state, redirectUriFromRequest(req)));
+  const res = NextResponse.redirect(consentUrl(state, redirectUriFromRequest(req), hint));
   res.cookies.set("chatricks_oauth_nonce", nonce, {
     httpOnly: true,
     sameSite: "lax",
