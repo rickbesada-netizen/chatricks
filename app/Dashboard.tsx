@@ -31,6 +31,8 @@ export default function Dashboard() {
   const [addOpen, setAddOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [label, setLabel] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const inv = useInvites(clients);
 
   const [reply, setReply] = useState<Message | null>(null);
 
@@ -76,10 +78,15 @@ export default function Dashboard() {
 
   const connectLink =
     typeof window !== "undefined"
-      ? `${window.location.origin}/api/auth/connect${
-          label ? `?label=${encodeURIComponent(label)}` : ""
-        }`
+      ? `${window.location.origin}/api/auth/connect${(() => {
+          const q = new URLSearchParams();
+          if (label) q.set("label", label);
+          if (inviteEmail.trim()) q.set("hint", inviteEmail.trim());
+          const qs = q.toString();
+          return qs ? `?${qs}` : "";
+        })()}`
       : "";
+  const singleValidEmail = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(inviteEmail.trim());
 
   return (
     <div className="layout">
@@ -196,10 +203,34 @@ export default function Dashboard() {
               value={label}
               onChange={(e) => setLabel(e.target.value)}
             />
+            <input
+              type="email"
+              placeholder="Client's email (to email them the invite)"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+            />
+            <SenderPicker clients={clients} senderId={inv.senderId} setSenderId={inv.setSenderId} />
+            <button
+              className="primary"
+              disabled={!singleValidEmail || !inv.senderId || inv.sending === "single"}
+              onClick={() =>
+                inv.send(
+                  [{ name: label.trim() || inviteEmail.trim(), email: inviteEmail.trim() }],
+                  "single"
+                )
+              }
+            >
+              {inv.sending === "single"
+                ? "Sending…"
+                : singleValidEmail && inv.inviteFor(inviteEmail.trim())
+                ? "📨 Resend invite email"
+                : "📨 Email them the invite"}
+            </button>
+            {inv.result && <div style={{ fontSize: 13 }}>{inv.result}</div>}
+            <div className="muted" style={{ fontSize: 12 }}>…or copy the link and send it yourself:</div>
             <input readOnly value={connectLink} onFocus={(e) => e.target.select()} />
             <div style={{ display: "flex", gap: 8 }}>
               <button
-                className="primary"
                 onClick={() => {
                   navigator.clipboard?.writeText(connectLink);
                 }}
@@ -355,6 +386,9 @@ function BulkConnectModal({
     }
   });
   const [copied, setCopied] = useState("");
+  const [note, setNote] = useState("");
+  const [showNote, setShowNote] = useState(false);
+  const inv = useInvites(clients);
 
   useEffect(() => {
     try {
@@ -395,6 +429,8 @@ function BulkConnectModal({
   };
 
   const pending = rows.filter((r) => !isDone(r));
+  const emailable = pending.filter((r) => r.email);
+  const notYetInvited = emailable.filter((r) => !inv.inviteFor(r.email));
 
   return (
     <div className="modal-bg" onClick={onClose}>
@@ -435,6 +471,53 @@ function BulkConnectModal({
 
         {rows.length > 0 && (
           <>
+            <div className="card stack" style={{ marginBottom: 0 }}>
+              <b>📨 Email the invites for me</b>
+              <SenderPicker clients={clients} senderId={inv.senderId} setSenderId={inv.setSenderId} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="primary"
+                  disabled={!inv.senderId || notYetInvited.length === 0 || !!inv.sending}
+                  onClick={() => inv.send(notYetInvited, "bulk", showNote ? note : undefined)}
+                >
+                  {inv.sending === "bulk"
+                    ? "Sending…"
+                    : `Email ${notYetInvited.length} new invite${notYetInvited.length === 1 ? "" : "s"}`}
+                </button>
+                <button
+                  disabled={!inv.senderId || emailable.length === notYetInvited.length || !!inv.sending}
+                  onClick={() =>
+                    inv.send(
+                      emailable.filter((r) => inv.inviteFor(r.email)),
+                      "remind",
+                      showNote ? note : undefined
+                    )
+                  }
+                >
+                  {inv.sending === "remind"
+                    ? "Sending…"
+                    : `Remind ${emailable.length - notYetInvited.length} who haven't connected`}
+                </button>
+                <button onClick={() => setShowNote(!showNote)}>
+                  {showNote ? "Use default message" : "✏️ Write my own message"}
+                </button>
+              </div>
+              {showNote && (
+                <textarea
+                  rows={3}
+                  placeholder="Your message (the Connect button and link are added underneath automatically)"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              )}
+              {inv.result && <div style={{ fontSize: 13 }}>{inv.result}</div>}
+              {rows.some((r) => !r.email) && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Lines without an email address can&apos;t be emailed — use their link instead.
+                </div>
+              )}
+            </div>
+
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <b>
                 {doneCount} / {rows.length} connected
@@ -462,9 +545,17 @@ function BulkConnectModal({
                     style={{ gap: 8, color: "var(--text)", borderBottom: "1px solid var(--border)", borderRadius: 0 }}
                   >
                     <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {done ? "✅" : "⏳"} <b>{r.name}</b>{" "}
+                      {done ? "✅" : inv.inviteFor(r.email) ? "📨" : "⏳"} <b>{r.name}</b>{" "}
                       {r.email && r.email !== r.name && (
                         <span className="muted" style={{ fontSize: 12 }}>{r.email}</span>
+                      )}
+                      {!done && r.email && inv.inviteFor(r.email) && (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {" "}· invited {timeAgo(inv.inviteFor(r.email)!.sentAt)}
+                          {inv.inviteFor(r.email)!.sentCount > 1
+                            ? ` (${inv.inviteFor(r.email)!.sentCount}×)`
+                            : ""}
+                        </span>
                       )}
                     </span>
                     {done ? (
@@ -478,13 +569,20 @@ function BulkConnectModal({
                           {copied === `m${i}` ? "Copied ✓" : "Copy message"}
                         </button>
                         {r.email && (
-                          <a
-                            href={`mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent(
-                              "Quick one: connect your inbox"
-                            )}&body=${encodeURIComponent(messageFor(r))}`}
+                          <button
+                            className={inv.inviteFor(r.email) ? "" : "primary"}
+                            style={{ padding: "4px 8px", fontSize: 12 }}
+                            disabled={!inv.senderId || !!inv.sending}
+                            onClick={() =>
+                              inv.send([{ name: r.name, email: r.email }], `r${i}`, showNote ? note : undefined)
+                            }
                           >
-                            <button style={{ padding: "4px 8px", fontSize: 12 }}>Email</button>
-                          </a>
+                            {inv.sending === `r${i}`
+                              ? "Sending…"
+                              : inv.inviteFor(r.email)
+                              ? "Resend"
+                              : "Email invite"}
+                          </button>
                         )}
                         <a href={link} target="_blank" rel="noreferrer">
                           <button style={{ padding: "4px 8px", fontSize: 12 }}>Open</button>
@@ -509,5 +607,128 @@ function BulkConnectModal({
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Email invites: the app emails each client their personal connect link,
+// sent from one of your connected Gmail accounts (e.g. your own).
+// ---------------------------------------------------------------------------
+
+interface Invite {
+  email: string;
+  name: string | null;
+  sentAt: number;
+  sentCount: number;
+}
+
+const SENDER_KEY = "chatricks_sender";
+
+function timeAgo(ts: number): string {
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
+
+function useInvites(clients: Client[]) {
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [senderId, setSenderIdState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(SENDER_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [sending, setSending] = useState<string>("");
+  const [result, setResult] = useState<string>("");
+
+  // Keep the chosen sender valid as accounts come and go.
+  const validSender = clients.some((c) => c.id === senderId)
+    ? senderId
+    : clients[0]?.id || "";
+
+  const setSenderId = (id: string) => {
+    setSenderIdState(id);
+    try {
+      localStorage.setItem(SENDER_KEY, id);
+    } catch {}
+  };
+
+  const loadInvites = useCallback(async () => {
+    const res = await fetch("/api/invite");
+    if (res.ok) setInvites((await res.json()).invites);
+  }, []);
+
+  useEffect(() => {
+    loadInvites();
+  }, [loadInvites]);
+
+  const inviteFor = (email: string) =>
+    invites.find((i) => i.email === email.toLowerCase());
+
+  async function send(list: { name: string; email: string }[], key: string, note?: string) {
+    if (!validSender || list.length === 0) return;
+    setSending(key);
+    setResult("");
+    try {
+      const res = await fetch("/api/invite", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ senderId: validSender, invites: list, note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) setResult(`⚠️ ${data.error || "Sending failed"}`);
+      else {
+        const fails = (data.results || []).filter((r: any) => !r.ok);
+        setResult(
+          `📨 Sent ${data.sent} invite${data.sent === 1 ? "" : "s"}` +
+            (fails.length
+              ? ` — ${fails.length} failed: ${fails
+                  .map((f: any) => `${f.email} (${f.error})`)
+                  .join(", ")}`
+              : "")
+        );
+      }
+    } catch {
+      setResult("⚠️ Sending failed — check your connection");
+    }
+    setSending("");
+    loadInvites();
+  }
+
+  return { invites, inviteFor, senderId: validSender, setSenderId, send, sending, result };
+}
+
+function SenderPicker({
+  clients,
+  senderId,
+  setSenderId,
+}: {
+  clients: Client[];
+  senderId: string;
+  setSenderId: (id: string) => void;
+}) {
+  if (clients.length === 0) {
+    return (
+      <div className="muted" style={{ fontSize: 13 }}>
+        To email invites, first connect <b>your own Gmail</b> once (use <b>Open</b> and sign
+        in as you). Invites are then sent from it.
+      </div>
+    );
+  }
+  return (
+    <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+      <span className="muted" style={{ whiteSpace: "nowrap" }}>Send invites from</span>
+      <select value={senderId} onChange={(e) => setSenderId(e.target.value)}>
+        {clients.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name ? `${c.name} — ${c.email}` : c.email}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

@@ -45,6 +45,13 @@ function ensureSchema(): Promise<void> {
            tokens_enc  TEXT NOT NULL,
            created_at  BIGINT NOT NULL,
            updated_at  BIGINT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS invites (
+           email       TEXT PRIMARY KEY,
+           name        TEXT,
+           sender_id   TEXT,
+           sent_at     BIGINT NOT NULL,
+           sent_count  INTEGER NOT NULL DEFAULT 1
          );`
       )
       .then(() => undefined)
@@ -116,4 +123,36 @@ export async function updateClientTokens(
 export async function deleteClient(id: string): Promise<void> {
   await ensureSchema();
   await getPool().query(`DELETE FROM clients WHERE id = $1`, [id]);
+}
+
+export interface InviteRow {
+  email: string;
+  name: string | null;
+  sender_id: string | null;
+  sent_at: string | number;
+  sent_count: number;
+}
+
+export async function recordInvite(row: {
+  email: string;
+  name: string | null;
+  sender_id: string;
+}): Promise<void> {
+  await ensureSchema();
+  await getPool().query(
+    `INSERT INTO invites (email, name, sender_id, sent_at, sent_count)
+     VALUES ($1, $2, $3, $4, 1)
+     ON CONFLICT (email) DO UPDATE SET
+       name = EXCLUDED.name,
+       sender_id = EXCLUDED.sender_id,
+       sent_at = EXCLUDED.sent_at,
+       sent_count = invites.sent_count + 1`,
+    [row.email.toLowerCase(), row.name, row.sender_id, Date.now()]
+  );
+}
+
+export async function listInvites(): Promise<InviteRow[]> {
+  await ensureSchema();
+  const { rows } = await getPool().query(`SELECT * FROM invites ORDER BY sent_at DESC`);
+  return rows as InviteRow[];
 }
