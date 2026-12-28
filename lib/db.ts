@@ -52,7 +52,8 @@ function ensureSchema(): Promise<void> {
            sender_id   TEXT,
            sent_at     BIGINT NOT NULL,
            sent_count  INTEGER NOT NULL DEFAULT 1
-         );`
+         );
+         ALTER TABLE invites ADD COLUMN IF NOT EXISTS message_id TEXT;`
       )
       .then(() => undefined)
       .catch((e) => {
@@ -131,23 +132,26 @@ export interface InviteRow {
   sender_id: string | null;
   sent_at: string | number;
   sent_count: number;
+  message_id: string | null;
 }
 
 export async function recordInvite(row: {
   email: string;
   name: string | null;
   sender_id: string;
+  message_id?: string | null;
 }): Promise<void> {
   await ensureSchema();
   await getPool().query(
-    `INSERT INTO invites (email, name, sender_id, sent_at, sent_count)
-     VALUES ($1, $2, $3, $4, 1)
+    `INSERT INTO invites (email, name, sender_id, sent_at, sent_count, message_id)
+     VALUES ($1, $2, $3, $4, 1, $5)
      ON CONFLICT (email) DO UPDATE SET
        name = EXCLUDED.name,
        sender_id = EXCLUDED.sender_id,
        sent_at = EXCLUDED.sent_at,
-       sent_count = invites.sent_count + 1`,
-    [row.email.toLowerCase(), row.name, row.sender_id, Date.now()]
+       sent_count = invites.sent_count + 1,
+       message_id = EXCLUDED.message_id`,
+    [row.email.toLowerCase(), row.name, row.sender_id, Date.now(), row.message_id || null]
   );
 }
 

@@ -210,6 +210,7 @@ export default function Dashboard() {
               onChange={(e) => setInviteEmail(e.target.value)}
             />
             <SenderPicker clients={clients} senderId={inv.senderId} setSenderId={inv.setSenderId} />
+              <SenderNote clients={clients} senderId={inv.senderId} />
             <button
               className="primary"
               disabled={!singleValidEmail || !inv.senderId || inv.sending === "single"}
@@ -474,6 +475,7 @@ function BulkConnectModal({
             <div className="card stack" style={{ marginBottom: 0 }}>
               <b>📨 Email the invites for me</b>
               <SenderPicker clients={clients} senderId={inv.senderId} setSenderId={inv.setSenderId} />
+              <SenderNote clients={clients} senderId={inv.senderId} />
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   className="primary"
@@ -531,7 +533,14 @@ function BulkConnectModal({
               >
                 {copied === "all" ? "Copied ✓" : `Copy all ${pending.length} links`}
               </button>
-              <button onClick={() => onRefresh()}>Check now</button>
+              <button
+                onClick={() => {
+                  onRefresh();
+                  inv.checkDelivery();
+                }}
+              >
+                {inv.checking ? "Checking…" : "Check now"}
+              </button>
             </div>
 
             <div>
@@ -545,7 +554,14 @@ function BulkConnectModal({
                     style={{ gap: 8, color: "var(--text)", borderBottom: "1px solid var(--border)", borderRadius: 0 }}
                   >
                     <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {done ? "✅" : inv.inviteFor(r.email) ? "📨" : "⏳"} <b>{r.name}</b>{" "}
+                      {done
+                        ? "✅"
+                        : inv.inviteFor(r.email)?.delivery?.status === "bounced"
+                        ? "⚠️"
+                        : inv.inviteFor(r.email)
+                        ? "📨"
+                        : "⏳"}{" "}
+                      <b>{r.name}</b>{" "}
                       {r.email && r.email !== r.name && (
                         <span className="muted" style={{ fontSize: 12 }}>{r.email}</span>
                       )}
@@ -555,6 +571,24 @@ function BulkConnectModal({
                           {inv.inviteFor(r.email)!.sentCount > 1
                             ? ` (${inv.inviteFor(r.email)!.sentCount}×)`
                             : ""}
+                          {inv.inviteFor(r.email)!.delivery && (
+                            <span
+                              title={inv.inviteFor(r.email)!.delivery!.detail || ""}
+                              style={{
+                                color:
+                                  inv.inviteFor(r.email)!.delivery!.status === "bounced"
+                                    ? "var(--danger)"
+                                    : undefined,
+                              }}
+                            >
+                              {" "}·{" "}
+                              {inv.inviteFor(r.email)!.delivery!.status === "bounced"
+                                ? "BOUNCED – check the address"
+                                : inv.inviteFor(r.email)!.delivery!.status === "sent"
+                                ? "sent OK – ask them to check Spam/Promotions"
+                                : "delivery unknown"}
+                            </span>
+                          )}
                         </span>
                       )}
                     </span>
@@ -584,6 +618,16 @@ function BulkConnectModal({
                               : "Email invite"}
                           </button>
                         )}
+                        <a href={`sms:?&body=${encodeURIComponent(messageFor(r))}`}>
+                          <button style={{ padding: "4px 8px", fontSize: 12 }}>Text</button>
+                        </a>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(messageFor(r))}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <button style={{ padding: "4px 8px", fontSize: 12 }}>WhatsApp</button>
+                        </a>
                         <a href={link} target="_blank" rel="noreferrer">
                           <button style={{ padding: "4px 8px", fontSize: 12 }}>Open</button>
                         </a>
@@ -594,6 +638,8 @@ function BulkConnectModal({
               })}
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
+              <b>On the phone with them?</b> Email can take a minute or land in Spam —
+              <b> Text</b> or <b>WhatsApp</b> them the link instead, it arrives instantly.{" "}
               <b>Open</b> is for when the client is with you: they sign in on your screen
               and click Allow. The Google screen always shows an account picker, so you can
               go down the list one after another in the same browser.
@@ -618,8 +664,10 @@ function BulkConnectModal({
 interface Invite {
   email: string;
   name: string | null;
+  senderId: string | null;
   sentAt: number;
   sentCount: number;
+  delivery: { status: string; detail?: string } | null;
 }
 
 const SENDER_KEY = "chatricks_sender";
@@ -657,13 +705,16 @@ function useInvites(clients: Client[]) {
     } catch {}
   };
 
-  const loadInvites = useCallback(async () => {
-    const res = await fetch("/api/invite");
+  const [checking, setChecking] = useState(false);
+  const loadInvites = useCallback(async (check = false) => {
+    if (check) setChecking(true);
+    const res = await fetch(`/api/invite${check ? "?check=1" : ""}`);
     if (res.ok) setInvites((await res.json()).invites);
+    if (check) setChecking(false);
   }, []);
 
   useEffect(() => {
-    loadInvites();
+    loadInvites(true);
   }, [loadInvites]);
 
   const inviteFor = (email: string) =>
@@ -697,9 +748,21 @@ function useInvites(clients: Client[]) {
     }
     setSending("");
     loadInvites();
+    // Bounces usually arrive within a minute — check delivery automatically.
+    setTimeout(() => loadInvites(true), 45000);
   }
 
-  return { invites, inviteFor, senderId: validSender, setSenderId, send, sending, result };
+  return {
+    invites,
+    inviteFor,
+    senderId: validSender,
+    setSenderId,
+    send,
+    sending,
+    result,
+    checkDelivery: () => loadInvites(true),
+    checking,
+  };
 }
 
 function SenderPicker({
@@ -730,5 +793,16 @@ function SenderPicker({
         ))}
       </select>
     </label>
+  );
+}
+
+function SenderNote({ clients, senderId }: { clients: Client[]; senderId: string }) {
+  const c = clients.find((x) => x.id === senderId);
+  if (!c) return null;
+  return (
+    <div className="muted" style={{ fontSize: 12 }}>
+      ⚠️ Invites go out <b>as {c.name || c.email}</b>, from {c.email}. Use your own Gmail —
+      emails from someone the client doesn&apos;t know are far more likely to land in Spam.
+    </div>
   );
 }

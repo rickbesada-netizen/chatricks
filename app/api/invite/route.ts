@@ -42,7 +42,8 @@ function buildInvite(opts: {
 }): string {
   const first = (opts.clientName || "").split(/\s+/)[0] || "there";
   const sender = opts.fromName || opts.fromEmail;
-  const subject = `${sender} – please connect your inbox (20 seconds)`;
+  const senderFirst = (opts.fromName || "").split(/\s+/)[0] || sender;
+  const subject = `Quick one from ${senderFirst} – connecting your email`;
   const note = (opts.note || "").trim();
 
   const text = [
@@ -104,13 +105,74 @@ function buildInvite(opts: {
     .replace(/=+$/, "");
 }
 
-export async function GET() {
+// GET /api/invite            -> invite history
+// GET /api/invite?check=1    -> also checks each invite's delivery: is it in the
+//   sender's Sent folder, and did a "Delivery Status Notification" bounce come back?
+export async function GET(req: Request) {
   if (!isAuthed()) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const invites = (await listInvites()).map((i) => ({
+  const check = new URL(req.url).searchParams.get("check") === "1";
+  const rows = await listInvites();
+
+  const delivery: Record<string, { status: string; detail?: string }> = {};
+  if (check) {
+    const recent = rows.filter((r) => Date.now() - Number(r.sent_at) < 14 * 864e5).slice(0, 40);
+    const bySender = new Map<string, typeof recent>();
+    for (const r of recent) {
+      if (!r.sender_id) continue;
+      bySender.set(r.sender_id, [...(bySender.get(r.sender_id) || []), r]);
+    }
+    for (const [senderId, list] of bySender) {
+      let gmail;
+      try {
+        gmail = await gmailForClient(senderId);
+      } catch {
+        for (const r of list) delivery[r.email] = { status: "unknown", detail: "Sending account unavailable" };
+        continue;
+      }
+      for (const r of list) {
+        try {
+          const after = Math.floor(Number(r.sent_at) / 1000) - 60;
+          const bounce = await gmail.users.messages.list({
+            userId: "me",
+            maxResults: 1,
+            q: `from:(mailer-daemon OR postmaster) "${r.email}" after:${after}`,
+          });
+          if (bounce.data.messages?.length) {
+            const m = await gmail.users.messages.get({
+              userId: "me",
+              id: bounce.data.messages[0].id!,
+              format: "metadata",
+            });
+            delivery[r.email] = {
+              status: "bounced",
+              detail: (m.data.snippet || "The email was rejected").slice(0, 180),
+            };
+            continue;
+          }
+          if (r.message_id) {
+            const m = await gmail.users.messages
+              .get({ userId: "me", id: r.message_id, format: "minimal" })
+              .catch(() => null);
+            delivery[r.email] = m?.data.labelIds?.includes("SENT")
+              ? { status: "sent", detail: "Left your Gmail with no bounce — if they can't see it, it's in their Spam or Promotions" }
+              : { status: "unknown", detail: "Not found in the Sent folder" };
+          } else {
+            delivery[r.email] = { status: "sent", detail: "No bounce received" };
+          }
+        } catch (e: any) {
+          delivery[r.email] = { status: "unknown", detail: e.message };
+        }
+      }
+    }
+  }
+
+  const invites = rows.map((i) => ({
     email: i.email,
     name: i.name,
+    senderId: i.sender_id,
     sentAt: Number(i.sent_at),
     sentCount: i.sent_count,
+    delivery: delivery[i.email] || null,
   }));
   return NextResponse.json({ invites });
 }
@@ -159,8 +221,8 @@ export async function POST(req: Request) {
         link,
         note: typeof b.note === "string" ? b.note : undefined,
       });
-      await gmail.users.messages.send({ userId: "me", requestBody: { raw } });
-      await recordInvite({ email, name, sender_id: sender.id });
+      const { data } = await gmail.users.messages.send({ userId: "me", requestBody: { raw } });
+      await recordInvite({ email, name, sender_id: sender.id, message_id: data.id || null });
       results.push({ email, ok: true });
     } catch (e: any) {
       results.push({ email, ok: false, error: e.message || "Send failed" });
